@@ -3,7 +3,6 @@ import math
 import rx
 import rx.operators as ops
 import numpy as np
-from sklearn.linear_model import LinearRegression
 
 from geometry_msgs.msg import TwistStamped
 from std_msgs.msg import String
@@ -15,11 +14,42 @@ from .ActionState import ActionState
 
 EARTH_CIRCUMFERENCE = 40008000
 
-class dotdict(dict):
-    """dot.notation access to dictionary attributes"""
-    __getattr__ = dict.get
-    __setattr__ = dict.__setitem__
-    __delattr__ = dict.__delitem__
+class Drone:
+
+    def __init__(self, threshold, latest_gradient):
+        self.threshold = threshold
+        self.position_reading_queue = []
+        self.gradient = latest_gradient
+        self.crossing_point = None
+        self.before_crossing = None
+        self.position = None
+
+
+    def update(self, position):
+
+        if len(self.position_reading_queue) == 0 or not position == self.position_reading_queue[-1]:
+            self.position_reading_queue.append(position)
+
+        while len(self.position_reading_queue) > 3:
+            self.position_reading_queue.pop(0)
+
+        if self.position is not None and ((position.value > self.threshold) == (self.position.value <= self.threshold)) and len(self.position_reading_queue) == 3:
+            self.crossing_point = position if math.fabs(position.value - self.threshold) > math.fabs(self.position.value - self.threshold) else self.position
+            self.gradient = calculate_lsq(self.position_reading_queue)
+
+            self.position = position
+
+            return [self.crossing_point, self.before_crossing, self.gradient]
+
+        self.position = position
+        return None
+
+    def update_before_crossing(self):
+        self.before_crossing = self.position
+
+    def clear_crossing(self):
+        self.before_crossing = None
+
 
 class ReadingPosition:
 
@@ -27,6 +57,32 @@ class ReadingPosition:
         self.latitude = latitude
         self.longitude = longitude
         self.value = value
+
+    def __str__(self):
+        return f"{self.latitude} {self.longitude}, v:{self.value}"
+
+    def __eq__(self, other):
+        return self.latitude == other.latitude and self.longitude == other.longitude and self.value == other.value
+
+def calculate_lsq(reading_queue):
+    matrix22 = [difference_in_meters(reading_queue[0], reading_queue[1]),
+                difference_in_meters(reading_queue[2], reading_queue[1])]
+
+    matrix22[0][1] = matrix22[0][1] / (matrix22[0][0] + 1e-9)
+    matrix22[1][1] = matrix22[1][1] / (matrix22[1][0] + 1e-9)
+
+    values = [reading_queue[0].value - reading_queue[1].value,
+              reading_queue[2].value - reading_queue[1].value]
+
+    values[0] = values[0] / (matrix22[0][0] + 1e-9)
+    values[1] = values[1] / (matrix22[1][0] + 1e-9)
+
+    matrix22[0][0] = 1
+    matrix22[1][0] = 1
+
+    m = np.linalg.lstsq(matrix22, values, rcond=None)[0]
+
+    return unitary(m)
 
 def calculate_angle(one, two):
     intermediate = ((one[0] * two[0]) + (one[1] * two[1])) / (np.linalg.norm(one) * np.linalg.norm(two))
@@ -49,7 +105,7 @@ def unitary(vector):
     vector_magnitude = np.linalg.norm(vector)
     if vector_magnitude == 0 and vector[0] == 0:
         return vector
-    return [vector[0] / vector_magnitude, vector[1] / vector_magnitude]
+    return np.array([vector[0] / vector_magnitude, vector[1] / vector_magnitude])
 
 def rotate_vector(vector, angle):
     rotation_matrix = np.array([[np.cos(angle), -np.sin(angle)],
@@ -71,41 +127,66 @@ def calculate_turn_center(token, distance_lambda):
 
     opposite = np.array(unitary(rotated_direction_vector)) * (distance_lambda / 2) # lambda / 2
 
-
     hypotenuse = np.array(unitary(rotate_vector(rotated_direction_vector, math.pi / 2))) * ((distance_lambda / 2) / math.sin(token.a / 2))
 
-    # print(f"op: {opposite} hyp: {hypotenuse}")
-
-    # hyp = 2 / np.arcsin(token.a)
-    #
-    # center_offset = rotate_vector([token.x, token.y], math.pi / 2)
     center_offset = opposite + hypotenuse
 
     center = latlon_plus_meters(token.position, center_offset)
 
     return center
 
+def interpolate_crossing(threshold, d1, d2):
+    position1 = d1.position
+    position2 = d2.position
+    min_value = min(d1.value, d2.value)
+    max_value = max(d1.value, d2.value)
+
+    if min_value == max_value:
+        # Avoid division by zero if start_value equals end_value
+        threshold_fraction = 0.5
+    else:
+        threshold_fraction = (threshold - min_value) / (max_value - min_value)
+
+    interpolated_lat = position1.latitude + (position2.latitude - position1.latitude) * threshold_fraction
+    interpolated_lon = position1.longitude + (position2.longitude - position1.longitude) * threshold_fraction
+
+    return createLatLon(interpolated_lat, interpolated_lon)
+
 class Sketch:
 
-    def __init__(self, distance_sqrt_lambda, lambda_value, threshold):
-        self.d1 = None
-        self.d2 = None
+    INITIAL_ORIENTATION = True
+
+    def __init__(self, distance_sqrt_lambda, lambda_value, threshold, starting_direction=None, latest_gradient=None):
+        self.drone1 = Drone(threshold, latest_gradient)
+        self.drone2 = Drone(threshold, latest_gradient)
+
         self.distance_sqrt_lambda = distance_sqrt_lambda
         self.distance_lambda = self.distance_sqrt_lambda * lambda_value / (math.sqrt(lambda_value))
         self.lambda_value = lambda_value
         self.threshold = threshold
+        self.starting_direction = starting_direction
 
         self.encountered = False
         self.starting_location = None
         self.position_reading_queue = []
+        self.latest_crossing_point = None
+        self.latest_point_before_crossing = None
+        self.latest_gradient = latest_gradient
+
+        self.flip = False
 
     def update(self, d1, d2):
-        self.d1 = d1
-        self.d2 = d2
 
-        if not self.encountered and (self.inside(self.d1) or self.inside(self.d2)):
+        update_result = self.drone2.update(d2)
+        if update_result is not None:
+            [self.latest_crossing_point, self.latest_point_before_crossing, self.latest_gradient] = update_result
+        update_result = self.drone1.update(d1)
+        if update_result is not None:
+            [self.latest_crossing_point, self.latest_point_before_crossing, self.latest_gradient] = update_result
+
+        if not self.encountered and (self.inside(self.drone1) or self.inside(self.drone1)):
             self.encountered = True
-            self.starting_location = average(self.d1, self.d2)
+            self.starting_location = average(self.drone1.position, self.drone2.position)
 
         self.position_reading_queue.append(d1)
         self.position_reading_queue.append(d2)
@@ -116,10 +197,10 @@ class Sketch:
     # Algorithm 3 Initially, robots are √λ apart; one inside and one outside
     def boundary_sketch(self):
 
-        while self.d1 is None or self.d2 is None:
+        while self.drone1.position is None or self.drone2.position is None:
             yield None
 
-        self.target_position_vector = self.initial_direction(self.d1, self.d2)
+        self.target_position_vector = self.initial_direction(self.drone1, self.drone2)
         yield from self.until(self.target_position_vector, lambda: self.encountered)
 
         while self.incomplete():
@@ -127,24 +208,31 @@ class Sketch:
             # ∇ ← boundary gradient at point of crossing with line segment between D1 and D2
             # α ← √λ
             lambda_value = self.lambda_value
-            if self.inside(self.d1) ^ self.inside(self.d2):
+            if self.inside(self.drone1) ^ self.inside(self.drone2):
                 # D1 and D2 both move λ distance in the direction of ∇
                 # print("Sandwich")
-                self.target_position_vector = self.forward(self.d1, self.d2)
-                yield from self.until(self.target_position_vector, lambda: self.moved_forward_lambda(self.target_position_vector, self.d1, self.d2))
+                self.target_position_vector = self.forward(self.drone1, self.drone2)
 
-            if not self.inside(self.d1) and not self.inside(self.d2):
+                # print(f"Sandwich: {self.target_position_vector} {self.d1} {self.d2}")
+                yield from self.until(self.target_position_vector, lambda: self.moved_forward_lambda(self.target_position_vector, self.drone1, self.drone2))
+
+            if not self.inside(self.drone1) and not self.inside(self.drone2):
                 # print("Outside")
                 a = math.sqrt(lambda_value)
-                yield from self.cross_boundary(a)
-            elif self.inside(self.d1) and self.inside(self.d2):
+                # print(f"Outside: {a}")
+                yield from self.cross_boundary(self.drone1, self.drone2, a)
+            elif self.inside(self.drone1) and self.inside(self.drone2):
                 # print("Inside")
                 a = -math.sqrt(lambda_value)
-                yield from self.cross_boundary(a)
+                # print(f"Inside: {a}")
+                yield from self.cross_boundary(self.drone2, self.drone1, a)
 
     # Algorithm 2 Reestablishes “Sandwich” Invariant
-    def cross_boundary(self, a):
-        was_inside = self.inside(self.d1)
+    def cross_boundary(self, drone1:Drone, drone2:Drone, a):
+        if self.flip:
+            drone1, drone2 = drone2, drone1
+        was_inside = self.inside(drone1)
+        # print(f"turning: {self.inside(self.d1)} {self.inside(self.d2)} was inside: {was_inside}")
 
         #   p ← last position of D1 before crossing
         #   R ← the vertices of the regular polygon including D1’s position with exterior angle √λ and
@@ -153,56 +241,88 @@ class Sketch:
         #       Pi be the i-th vertex in this convex hull, ordered such that P0 = p and P1 = D1’s current position.
         #   ∇ ← gradient at the last boundary crossing of D1
         #   i ← 1.
+
+        def angle_to(pv, p, t):
+            return calculate_angle([pv.x, pv.y], difference_in_meters(p, t))
+
+        def polygon_facing_crossing():
+            # vector_to_crossing = unitary(difference_in_meters(self.latest_point_before_crossing, d1.position))
+            # current_heading = [self.target_position_vector.x, self.target_position_vector.y]
+            # print(f"{was_inside} {a}, {np.cross(vector_to_crossing, current_heading)} {np.dot(vector_to_crossing, current_heading)} {((np.cross(vector_to_crossing, current_heading) < 0) == was_inside) and (np.dot(vector_to_crossing, current_heading) > 0)}")
+            # return magnitude(vector_to_crossing) > 0 and np.cross(vector_to_crossing, current_heading) < 0
+            # Vectors are pointing the same direction and cross over from negative to positive cross product (or vice versa)
+            # return ((np.cross(vector_to_crossing, current_heading) < 0) == (a < 0)) and (np.dot(vector_to_crossing, current_heading) > 0)
+            return False
+
         i = 1
         #   while neither robot has crossed the boundary AND i + 1 < |P| do
-        while self.inside(self.d1) == was_inside and self.inside(self.d2) == was_inside and i < math.fabs(2*math.pi / a):
+        while (self.inside(drone1) == was_inside and self.inside(drone2) == was_inside and
+               i < math.fabs(2*math.pi / a) and
+               not polygon_facing_crossing()):
             #   D1 moves to Pi+1.
             #   D2 moves to closest point from it that is √λ distance away from Pi and orthogonal to ∇ + iα
-            self.target_position_vector = self.turn(self.d1, self.d2, a)
-            yield from self.until(self.target_position_vector, lambda: self.turned_lambda(self.target_position_vector, self.distance_lambda, i, self.d1, self.d2))
+            # print(f"looping on turn: {a} {i} {self.d1}")
+            self.target_position_vector = self.turn(drone1, drone2, a)
+            yield from self.until(self.target_position_vector, lambda: self.turned_lambda(self.target_position_vector, self.distance_lambda, i, drone1, drone2))
             #   i ← i + 1
             i = i + 1
 
-        print("crossed boundary", i < math.fabs(2*math.pi / a), i, math.fabs(2*math.pi / a), a)
+        # print("crossed boundary", i < math.fabs(2*math.pi / a), i, math.fabs(2*math.pi / a), a)
+
+        # print(f"angle_to: {angle_to(self.target_position_vector, self.d1_before_crossing, self.d1)} {i * a} {polygon_facing_crossing()}")
 
         #   while neither robot has crossed the boundary do
-        # while self.inside(d1) == was_inside and self.inside(d2) == was_inside:
-        #       D1 moves towards point p taking steps of length λ.
-        #       D2 moves to closest point from it that is √λ distance away from D1 and orthogonal to D1’s direction.
-        #     pass
+        if self.inside(drone1) == was_inside and self.inside(drone2) == was_inside:
+            print("back to point")
+            #       D1 moves towards point p taking steps of length λ.
+            #       D2 moves to closest point from it that is √λ distance away from D1 and orthogonal to D1’s direction.
+            pass
         #   if D2 crossed the boundary then
-        # if not self.inside(d2) == was_inside:
-        #       SYNCHRONIZE (D1, D2)
-        #     self.synchronize(d1, d2)
+        if self.inside(drone2) != was_inside:
+            # SYNCHRONIZE (D1, D2)
+            yield from self.synchronize(drone1, drone2, a > 0 if was_inside else a < 0)
         #   else
-        # else:
         #   ∇ ← the current direction of D1.
-        #     pass
+
+    def synchronized(self, position_vector, drone1:Drone, drone2:Drone):
+        return True
 
     # Algorithm 1 Ensures the robots are at distance √λ from each other and are oriented in the same direction.
-    def synchronize(self, d1, d2):
+    def synchronize(self, drone1:Drone, drone2:Drone, left):
         print("synchronize")
         #   Path ← the polyline path of D2 from last crossing of BOUNDARY-SKETCH with the shape till current position.
         #   ∇ ← the gradient at the last boundary crossing for D2.
         #   L1 ← the line in the direction of ∇ through D1’s position.
         #   L2 ← the line in the direction of ∇ through D2’s position.
 
+        eta = rotate_vector(drone2.gradient, math.pi / 2 if left else -math.pi / 2)
+        position_vector = PositionVector()
+        position_vector.movement = PositionVector.SYNCHRONIZE
+        [position_vector.x, position_vector.y] = eta
+
         #   if L1 crosses Path then
-        if self.line_cross(d1):
-            #       Move D2 in its current direction until it is √λ distance away from L1.
-            #       Change direction to ∇ and take a single step of length λ.
-            #       Move D1 along L1 until it is √λ away from D2.
-            pass
+        if np.dot(self.drone2.gradient, difference_in_meters(drone2.position, drone1.position)) < 0:
+            # Move D2 in its current direction until it is √λ distance away from L1.
+            # Change direction to ∇ and take a single step of length λ.
+            # Move D1 along L1 until it is √λ away from D2.
+            position_vector.position = latlon_plus_meters(drone1.position, unitary(drone2.gradient) * self.distance_sqrt_lambda / 2)
+
         #   else
         else:
-            pass
-        #       Move D1 in its current direction until it is √ λ distance away from L2.
-        #
-        #
+            # Move D1 in its current direction until it is √ λ distance away from L2.
+            self.flip = not self.flip
+            position_vector.position = latlon_plus_meters(drone2.position, unitary(drone2.gradient) * self.distance_sqrt_lambda / 2)
+
+        position_vector.distance = self.distance_lambda
+        self.target_position_vector = position_vector
+        yield from self.until(self.target_position_vector, lambda: self.synchronized(self.target_position_vector, drone1, drone2))
         #   Change direction to ∇ and move until the distance from D2 is √λ.
 
-    def forward(self, d1, d2):
+    def forward(self, drone1:Drone, drone2:Drone):
+        self.clear_crossing()
         gradient = self.calculate_gradient()
+        drone1.update_before_crossing()
+        drone2.update_before_crossing()
 
         # D1 and D2 both move λ distance in the direction of ∇
         position_vector = PositionVector()
@@ -214,17 +334,19 @@ class Sketch:
         else:
             [position_vector.x, position_vector.y] = [self.target_position_vector.x, self.target_position_vector.y]
 
-        position_vector.position = average(d1, d2)
+        position_vector.position = average(drone1.position, drone2.position)
         # position_vector.gradient = gradient
 
         position_vector.distance = self.distance_lambda
 
         return position_vector
 
-    def turn(self, d1, d2, a):
+    def turn(self, drone1:Drone, drone2:Drone, a):
         if a == self.target_position_vector.a:
             self.target_position_vector.p += 1
             # print(f"p : {self.target_position_vector.p}")
+            # self.target_position_vector.vector_to_crossing = unitary(difference_in_meters(self.latest_point_before_crossing, d1))
+            # self.target_position_vector.updated_position = d1
             return self.target_position_vector
 
         gradient = self.calculate_gradient()
@@ -232,48 +354,49 @@ class Sketch:
         position_vector = PositionVector()
         position_vector.movement = PositionVector.TURN
         [position_vector.x, position_vector.y] = self.calculate_closest_gradient_tangent([self.target_position_vector.x, self.target_position_vector.y], gradient)
-        position_vector.position = average(d1, d2)
+        position_vector.position = average(drone1.position, drone2.position)
         # position_vector.position = self.calculate_position()
         # direction = [self.target_position_vector.x, self.target_position_vector.y]
         # print(f"turn: {direction, [position_vector.x, position_vector.y]}")
         position_vector.a = a
         position_vector.p = 1
-        # position_vector.gradient = gradient
+        #position_vector.gradient = gradient
+        #position_vector.prev_pt = self.latest_point_before_crossing
+
+        #position_vector.vector_to_crossing = unitary(difference_in_meters(self.latest_point_before_crossing, d1))
+        #position_vector.updated_position = d1
 
         return position_vector
 
     def incomplete(self):
         return True
 
-    def inside(self, d):
-        return d.value > self.threshold
+    def inside(self, d:Drone):
+        return d.position.value > self.threshold
 
     def calculate_gradient(self):
-        x = []
-        y = []
+        return self.latest_gradient
 
-        for reading_position in self.position_reading_queue:
-            x.append([reading_position.longitude, reading_position.latitude])
-            y.append(reading_position.value)
-
-        x, y = np.array(x), np.array(y)
-
-        model = LinearRegression().fit(x, y)
-
-        return unitary([model.coef_[0], model.coef_[1]])
+    def clear_crossing(self):
+        self.drone1.clear_crossing()
+        self.drone2.clear_crossing()
+        self.latest_crossing_point = None
 
     @staticmethod
     def line_cross(d1):
         return False
 
-    @staticmethod
-    def initial_direction(d1, d2):
-        average_position = average(d1, d2)
+    def initial_direction(self, drone1:Drone, drone2:Drone):
+        average_position = average(drone1.position, drone2.position)
 
         position_vector = PositionVector()
         position_vector.movement = PositionVector.FORWARD
-        position_vector.x = 0.0
-        position_vector.y = 1.0
+        if self.starting_direction is None:
+            position_vector.x = 0.0
+            position_vector.y = 1.0
+        else:
+            position_vector.x = self.starting_direction[0]
+            position_vector.y = self.starting_direction[1]
         position_vector.position = createLatLon(average_position.latitude, average_position.longitude)
         position_vector.distance = 5.0
 
@@ -285,17 +408,17 @@ class Sketch:
             yield position_vector
 
     @staticmethod
-    def moved_forward_lambda(target_position_vector, d1, d2):
-        target_offset = difference_in_meters(average(d1, d2), target_position_vector.position)
+    def moved_forward_lambda(target_position_vector, drone1:Drone, drone2:Drone):
+        target_offset = difference_in_meters(average(drone1.position, drone2.position), target_position_vector.position)
         distance = np.dot(target_offset, [target_position_vector.x, target_position_vector.y])
 
         return distance > target_position_vector.distance
 
     @staticmethod
-    def turned_lambda(target_position_vector, distance_lambda, p, d1, d2):
+    def turned_lambda(target_position_vector, distance_lambda, p, drone1:Drone, drone2:Drone):
         center = calculate_turn_center(target_position_vector, distance_lambda)
         target_offset = rotate_vector(difference_in_meters(target_position_vector.position, center), (target_position_vector.a * p))
-        hyp = difference_in_meters(average(d1, d2), center)
+        hyp = difference_in_meters(average(drone1.position, drone2.position), center)
 
         target_angle = math.fabs(target_position_vector.a)
 
@@ -307,11 +430,14 @@ class Sketch:
         # print(f"Turn passed: {angle} > {target_angle} = {angle > target_angle}")
         return angle < target_angle
 
-    @staticmethod
-    def calculate_closest_gradient_tangent(direction, gradient):
-        sign = np.dot(np.array(direction), np.array(rotate_vector(gradient, math.pi / 2))) > 0
+    def calculate_closest_gradient_tangent(self, direction, gradient):
+        orient = self.inside(self.drone1) ^ self.inside(self.drone2)
+        if orient == self.INITIAL_ORIENTATION:
+            orient = self.inside(self.drone2)
 
-        if sign:
+        sign = np.cross(np.array(direction), np.array(gradient)) > 0
+
+        if sign == orient:
             return rotate_vector(gradient, math.pi / 2)
         else:
             return rotate_vector(gradient, -math.pi / 2)
@@ -331,8 +457,11 @@ class SketchAction:
         self.partner = partner
         self.distance_sqrt_lambda = distance_sqrt_lambda
         self.lambda_value = lambda_value
-        self.distance_lambda = self.distance_sqrt_lambda * lambda_value / (math.sqrt(lambda_value))
+        self.distance_lambda = self.distance_sqrt_lambda * lambda_value / math.sqrt(lambda_value)
+        # print(f"distance_lambda:  {self.distance_sqrt_lambda} * {lambda_value} / {math.sqrt(lambda_value)} = { self.distance_sqrt_lambda * lambda_value / math.sqrt(lambda_value)}")
+        # print(f"distance_lambda: {self.distance_lambda}")
         self.leader = leader
+        self.started = False
         self.threshold = threshold
         self.ros_subscriptions = []
         self.announce_stream = announce_stream
@@ -367,7 +496,8 @@ class SketchAction:
 
         self.local_setvelocity_publisher.publish(twist)
 
-    def format_velocities(self, twist):
+    @staticmethod
+    def format_velocities(twist):
         return [
             twist.twist.linear.x,
             twist.twist.linear.y
@@ -433,21 +563,37 @@ class SketchAction:
 
         drone_streams = self.drone_stream_factory.get_drone(drone)
 
-        position_subject = drone_streams.get_position()
-        co2_subject = drone_streams.get_co2()
+        position_subject = drone_streams.get_position().pipe(
+            ops.timestamp()
+        )
+        velocity_subject = drone_streams.get_velocity().pipe(
+            ops.timestamp()
+        )
+        co2_subject = drone_streams.get_co2().pipe(
+            ops.timestamp()
+        )
 
-        position_value_subject = Subject()
+        def create_reading_position(co2_timestamp, position_timestamp, velocity_timestamp):
+            position = position_timestamp[0]
+            twist = velocity_timestamp[0]
+            velocity = [
+                twist.twist.linear.x,
+                twist.twist.linear.y
+            ]
+            co2 = co2_timestamp[0]
+            time_delta = co2_timestamp[1] - position_timestamp[1]
+            # print(time_delta.total_seconds())
+            updated_position = latlon_plus_meters(position, (time_delta.total_seconds() * np.array(velocity)))
+            return ReadingPosition(updated_position.latitude, updated_position.longitude, co2.ppm)
 
-        rx.combine_latest(position_subject, co2_subject).pipe(
-            ops.pairwise(),
-            ops.filter(lambda tuple: tuple[0][0] != tuple[0][1] and tuple[1][0] != tuple[1][1]),
-            ops.map(lambda tuple: [tuple[1][0], tuple[1][1]]),
-            ops.map(lambda tuple, offset=drone_streams.mean: ReadingPosition(tuple[0].latitude, tuple[0].longitude, tuple[1].ppm - offset))
-        ).subscribe(on_next=lambda v: position_value_subject.on_next(v))
+        return co2_subject.pipe(
+            ops.with_latest_from(position_subject, velocity_subject),
+            ops.map(lambda tuple: create_reading_position(tuple[0], tuple[1], tuple[2]))
+        )
 
-        return position_value_subject
 
     def broadcast_command(self, partner_position, self_position):
+
         self.sketch.update(self_position, partner_position)
 
         self.target_position_vector = next(self.sketch_generator)
@@ -476,15 +622,16 @@ class SketchAction:
         tandem_distance = position_offset * (2 / max(2, offset_magnitude))
         return tandem_distance
 
-    def calculate_tandem_angle(self, partner_position, self_position, position_vector):
-        if position_vector.movement == PositionVector.FORWARD:
+    @staticmethod
+    def calculate_tandem_angle(partner_position, self_position, position_vector):
+        if position_vector.movement == PositionVector.FORWARD or position_vector.movement == PositionVector.SYNCHRONIZE:
             distance_m = difference_in_meters(self_position, partner_position)
             offset_unitary = unitary(distance_m)
 
             direction_vector = np.array([position_vector.x, position_vector.y])
 
             return -2 * (np.dot(offset_unitary, direction_vector)) * direction_vector
-        else:
+        elif position_vector.movement == PositionVector.TURN:
             prev_vector = [position_vector.x, position_vector.y]
             angle =  position_vector.a * position_vector.p
             direction = rotate_vector(prev_vector, angle)
@@ -492,8 +639,11 @@ class SketchAction:
             offset_unitary = unitary(difference_in_meters(self_position, partner_position))
 
             return -(np.dot(offset_unitary, direction)) * direction
+        else:
+            return [0, 0]
 
-    def calculate_straight_line(self, position_vector):
+    @staticmethod
+    def calculate_straight_line(position_vector):
         if position_vector.movement == PositionVector.FORWARD:
             return [3 * position_vector.x, 3 * position_vector.y]
         else:
@@ -545,7 +695,7 @@ class SketchAction:
                 return vector_to_line / (magnitude_calc / max_magnitude)
             else:
                 return vector_to_line
-        else:
+        elif position_vector.movement == PositionVector.TURN:
             # Maintain distance-to-center
             center = calculate_turn_center(position_vector, self.distance_lambda) # position_vector.position ?
             expected_distance_to_center = magnitude(difference_in_meters(position_vector.position, center))
@@ -555,6 +705,8 @@ class SketchAction:
             center_correction = unitary(average_to_center) * np.array(expected_distance_to_center - magnitude(average_to_center))
 
             return center_correction
+        else:
+            return [0, 0]
 
     def stop(self):
         self.navigate_subscription.dispose()
