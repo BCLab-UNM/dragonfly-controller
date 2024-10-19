@@ -1,0 +1,3 @@
+float32 offset
+float32 lambda_value
+float32 threshold
