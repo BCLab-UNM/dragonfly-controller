@@ -446,6 +446,12 @@ class DragonflyCommand:
                     .push(SketchAction(self.id, self.logPublisher, self.logger, self.local_setvelocity_publisher, self.dragonfly_announce_subject,
                                        step.sketch_step.offset, step.sketch_step.lambda_value, step.sketch_step.partner, step.sketch_step.leader, self.drone_stream_factory,
                                        self.semaphore_observable, self.semaphore_publisher, step.sketch_step.threshold))
+            elif step.msg_type == MissionStep.TYPE_ZIGZAG:
+                self.logger.info("Zigzag")
+                self.actionqueue.push(LogAction(self.logPublisher, "Zigzag")) \
+                    .push(ZigZagAction(self.id, self.logPublisher, self.logger, self.local_setvelocity_publisher,
+                                       step.zigzag_step.offset, step.zigzag_step.lambda_value, self.drone_stream_factory,
+                                       step.zigzag_step.threshold, step.zigzag_step.angle_degrees))
 
             elif step.msg_type == MissionStep.TYPE_VERTICAL_TRANSECT:
                 self.logger.info("Vertical Transect")

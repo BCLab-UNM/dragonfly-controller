@@ -16,6 +16,7 @@ int8 TYPE_CALIBRATE=14
 int8 TYPE_SKETCH=15
 int8 TYPE_VERTICAL_TRANSECT=16
 int8 TYPE_STOP_FLOCK=17
+int8 TYPE_ZIGZAG=18
 
 int8 msg_type
 
@@ -33,3 +34,4 @@ PumpMission pump_step
 Calibrate calibrate_step
 Sketch sketch_step
 VerticalTransect vertical_transect_step
+Zigzag zigzag_step

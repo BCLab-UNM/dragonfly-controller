@@ -41,6 +41,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/VerticalTransect.msg"
   "msg/Calibrate.msg"
   "msg/Sketch.msg"
+  "msg/Zigzag.msg"
   "msg/Plume.msg"
   "msg/PositionVector.msg"
   "srv/DDSA.srv"

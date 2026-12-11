@@ -26,3 +26,4 @@ from .PumpAction import PumpAction
 from .CalibrateAction import CalibrateAction
 from .SketchAction import SketchAction
 from .StopFlockingAction import StopFlockingAction
+from .ZigZagAction import ZigZagAction
