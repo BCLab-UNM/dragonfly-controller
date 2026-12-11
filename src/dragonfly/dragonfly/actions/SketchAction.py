@@ -254,7 +254,7 @@ class Sketch:
         #   i ← 1.
 
         def angle_to(pv, p, t):
-            return calculate_angle([pv.x, pv.y], difference_in_meters(p, t))
+            return calculate_angle(rotate_vector([pv.x, pv.y], pv.a * pv.p), difference_in_meters(p, t))
 
         def polygon_facing_crossing():
             if self.latest_point_before_crossing is not None:
