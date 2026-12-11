@@ -166,7 +166,7 @@ class Sketch:
 
     def __init__(self, distance_sqrt_lambda, lambda_value, threshold, starting_direction=None, latest_gradient=None):
         self.distance_sqrt_lambda = distance_sqrt_lambda
-        self.distance_lambda = self.distance_sqrt_lambda * lambda_value / (math.sqrt(lambda_value))
+        self.distance_lambda = self.distance_sqrt_lambda * math.sqrt(lambda_value)
         self.lambda_value = lambda_value
         self.threshold = threshold
         self.starting_direction = starting_direction
@@ -479,6 +479,7 @@ class SketchAction:
     SAMPLE_RATE = 0.1
     SKETCH_STARTING_THRESHOLD = 20 # m
     LEADER_TARGET_TIMEOUT = 10 # s
+    DEFAULT_LAMBDA = 0.1 # value hard-coded before lambda became a mission input
 
     def __init__(self, id, log_publisher, logger, local_setvelocity_publisher, announce_stream, distance_sqrt_lambda, lambda_value, partner, leader,
                  drone_stream_factory, semaphore_observable, semaphore_publisher, threshold):
@@ -488,8 +489,12 @@ class SketchAction:
         self.id = id
         self.partner = partner
         self.distance_sqrt_lambda = distance_sqrt_lambda
+        if not (lambda_value > 0):
+            # Missions saved before lambdaValue existed load it as 0
+            logger.warn(f"{id}: Sketch lambda_value {lambda_value} is not positive, using {self.DEFAULT_LAMBDA}")
+            lambda_value = self.DEFAULT_LAMBDA
         self.lambda_value = lambda_value
-        self.distance_lambda = self.distance_sqrt_lambda * lambda_value / math.sqrt(lambda_value)
+        self.distance_lambda = self.distance_sqrt_lambda * math.sqrt(lambda_value)
         # print(f"distance_lambda:  {self.distance_sqrt_lambda} * {lambda_value} / {math.sqrt(lambda_value)} = { self.distance_sqrt_lambda * lambda_value / math.sqrt(lambda_value)}")
         # print(f"distance_lambda: {self.distance_lambda}")
         self.leader = leader
@@ -510,7 +515,7 @@ class SketchAction:
         self.leader_target_timeout_subscription = rx.empty().subscribe()
 
         self.target_position_vector = None
-        self.sketch = Sketch(distance_sqrt_lambda, lambda_value, threshold)
+        self.sketch = Sketch(distance_sqrt_lambda, self.lambda_value, threshold)
         self.sketch_generator = self.sketch.boundary_sketch()
 
         self.position_reading_queue = []
