@@ -281,7 +281,6 @@ class Sketch:
 
         #   while neither robot has crossed the boundary do
         while self.inside(drone1) == was_inside and self.inside(drone2) == was_inside:
-            print("back to point")
             #       D1 moves towards point p taking steps of length λ.
             #       D2 moves to closest point from it that is √λ distance away from D1 and orthogonal to D1’s direction.
             #   if self.latest_point_before_crossing is not None:
