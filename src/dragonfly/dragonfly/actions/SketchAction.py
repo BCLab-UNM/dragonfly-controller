@@ -315,23 +315,24 @@ class Sketch:
         #   L1 ← the line in the direction of ∇ through D1’s position.
         #   L2 ← the line in the direction of ∇ through D2’s position.
 
-        eta = rotate_vector(drone2.gradient, math.pi / 2 if left else -math.pi / 2)
+        gradient = drone2.gradient if drone2.gradient is not None else self.calculate_gradient()
+        eta = rotate_vector(gradient, math.pi / 2 if left else -math.pi / 2)
         position_vector = PositionVector()
         position_vector.movement = PositionVector.SYNCHRONIZE
         [position_vector.x, position_vector.y] = eta
 
         #   if L1 crosses Path then
-        if np.dot(drone2.gradient, difference_in_meters(drone2.position, drone1.position)) > 0:
+        if np.dot(gradient, difference_in_meters(drone2.position, drone1.position)) > 0:
             # Move D2 in its current direction until it is √λ distance away from L1.
             # Change direction to ∇ and take a single step of length λ.
             # Move D1 along L1 until it is √λ away from D2.
-            position_vector.position = latlon_plus_meters(drone1.position, unitary(drone2.gradient) * self.distance_sqrt_lambda / 2)
+            position_vector.position = latlon_plus_meters(drone1.position, unitary(gradient) * self.distance_sqrt_lambda / 2)
 
         #   else
         else:
             # Move D1 in its current direction until it is √ λ distance away from L2.
             self.flip = not self.flip
-            position_vector.position = latlon_plus_meters(drone2.position, unitary(drone2.gradient) * self.distance_sqrt_lambda / 2)
+            position_vector.position = latlon_plus_meters(drone2.position, unitary(gradient) * self.distance_sqrt_lambda / 2)
 
         position_vector.distance = self.distance_lambda
         self.target_position_vector = position_vector
@@ -403,6 +404,9 @@ class Sketch:
         return d.position.value > self.threshold
 
     def calculate_gradient(self):
+        # No crossing has produced a gradient yet, so fall back to the current direction of travel
+        if self.latest_gradient is None:
+            return np.array([self.target_position_vector.x, self.target_position_vector.y])
         return self.latest_gradient
 
     def clear_crossing(self):
