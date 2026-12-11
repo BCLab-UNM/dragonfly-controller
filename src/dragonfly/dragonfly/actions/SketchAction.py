@@ -765,5 +765,6 @@ class SketchAction:
     def stop(self):
         self.navigate_subscription.dispose()
         self.leader_broadcast_subscription.dispose()
+        self.receive_semaphore_subscription.dispose()
         self.sketch_control_subscription.dispose()
         self.leader_target_timeout_subscription.dispose()
