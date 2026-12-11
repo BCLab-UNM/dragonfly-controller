@@ -23,6 +23,7 @@ class DroneStream:
         self.rangefinder_subject_init = False
         self.sketch_control = Subject()
         self.sketch_control_init = False
+        self.sketch_control_publisher = None
         self.mean = 0
         self.std_dev = 1
 
@@ -75,8 +76,11 @@ class DroneStream:
         return self.sketch_control
 
     def get_sketch_control_publisher(self):
-        return self.node.create_publisher(PositionVector, f"{self.name}/sketch",
-                                          qos_profile=QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=10))
+        if self.sketch_control_publisher is None:
+            self.sketch_control_publisher = self.node.create_publisher(PositionVector, f"{self.name}/sketch",
+                                                                       qos_profile=QoSProfile(history=HistoryPolicy.KEEP_LAST, depth=10))
+
+        return self.sketch_control_publisher
 
 class DroneStreamFactory:
 
