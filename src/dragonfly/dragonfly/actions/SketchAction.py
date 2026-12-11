@@ -300,12 +300,10 @@ class Sketch:
     def synchronized(self, position_vector, drone1:Drone, drone2:Drone):
 
         distance_to_center = magnitude(difference_in_meters(average(drone1.position, drone2.position), position_vector.position))
-        angle_to_direction = math.fabs(calculate_angle([position_vector.x, position_vector.y], difference_in_meters(drone1.position, drone2.position))) + (math.pi / 2)
+        angle_to_direction = calculate_angle([position_vector.x, position_vector.y], difference_in_meters(drone1.position, drone2.position))
 
-        while angle_to_direction > math.pi / 2:
-            angle_to_direction -= math.pi
-
-        return distance_to_center < 1 and angle_to_direction < 0.2
+        # Side by side when the line between the drones is perpendicular to the direction of travel
+        return distance_to_center < 1 and math.fabs(angle_to_direction - (math.pi / 2)) < 0.2
 
     # Algorithm 1 Ensures the robots are at distance √λ from each other and are oriented in the same direction.
     def synchronize(self, drone1:Drone, drone2:Drone, left):
