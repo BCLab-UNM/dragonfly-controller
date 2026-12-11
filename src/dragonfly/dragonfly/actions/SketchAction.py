@@ -321,7 +321,7 @@ class Sketch:
         [position_vector.x, position_vector.y] = eta
 
         #   if L1 crosses Path then
-        if np.dot(self.drone2.gradient, difference_in_meters(drone2.position, drone1.position)) > 0:
+        if np.dot(drone2.gradient, difference_in_meters(drone2.position, drone1.position)) > 0:
             # Move D2 in its current direction until it is √λ distance away from L1.
             # Change direction to ∇ and take a single step of length λ.
             # Move D1 along L1 until it is √λ away from D2.
