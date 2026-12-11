@@ -279,14 +279,24 @@ class Sketch:
 
         # print(f"angle_to: {angle_to(self.target_position_vector, self.d1_before_crossing, self.d1)} {i * a} {polygon_facing_crossing()}")
 
+        # Bound the walk back to roughly the distance to p so a vanished boundary can't hold the drones there forever
+        back_to_point_step = 0
+        max_back_to_point_steps = 0
+        if self.latest_point_before_crossing is not None:
+            distance_back = magnitude(difference_in_meters(self.latest_point_before_crossing, drone1.position))
+            max_back_to_point_steps = math.ceil(distance_back / self.distance_lambda) + 1
+
         #   while neither robot has crossed the boundary do
-        while self.inside(drone1) == was_inside and self.inside(drone2) == was_inside:
+        while (self.inside(drone1) == was_inside and self.inside(drone2) == was_inside and
+               self.latest_point_before_crossing is not None and
+               back_to_point_step < max_back_to_point_steps):
             #       D1 moves towards point p taking steps of length λ.
             #       D2 moves to closest point from it that is √λ distance away from D1 and orthogonal to D1’s direction.
             #   if self.latest_point_before_crossing is not None:
             direction_back = unitary(difference_in_meters(self.latest_point_before_crossing, drone1.position))
             self.target_position_vector = self.forward_by_vector(self.drone1, self.drone2, direction_back)
             yield from self.until(self.target_position_vector, lambda: self.moved_forward_lambda(self.target_position_vector, self.drone1, self.drone2))
+            back_to_point_step = back_to_point_step + 1
         #   if D2 crossed the boundary then
         if self.inside(drone2) != was_inside:
             # SYNCHRONIZE (D1, D2)
