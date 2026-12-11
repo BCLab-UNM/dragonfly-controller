@@ -483,6 +483,7 @@ class SketchAction:
     SKETCH_STARTING_THRESHOLD = 20 # m
     LEADER_TARGET_TIMEOUT = 10 # s
     DEFAULT_LAMBDA = 0.1 # value hard-coded before lambda became a mission input
+    MAX_HORIZONTAL_SPEED = 3 # m/s, the base forward and turn velocity
 
     def __init__(self, id, log_publisher, logger, local_setvelocity_publisher, announce_stream, distance_sqrt_lambda, lambda_value, partner, leader,
                  drone_stream_factory, semaphore_observable, semaphore_publisher, threshold):
@@ -533,6 +534,15 @@ class SketchAction:
         for vector in input:
             twist.twist.linear.x += vector[0] / 2
             twist.twist.linear.y += vector[1] / 2
+
+        speed = math.hypot(twist.twist.linear.x, twist.twist.linear.y)
+        if not math.isfinite(speed):
+            self.logger.warn(f"{self.id}: Non-finite sketch velocity, holding position", throttle_duration_sec=1.0)
+            twist.twist.linear.x = 0.0
+            twist.twist.linear.y = 0.0
+        elif speed > self.MAX_HORIZONTAL_SPEED:
+            twist.twist.linear.x *= self.MAX_HORIZONTAL_SPEED / speed
+            twist.twist.linear.y *= self.MAX_HORIZONTAL_SPEED / speed
 
         self.local_setvelocity_publisher.publish(twist)
 
@@ -706,7 +716,7 @@ class SketchAction:
 
             base_velocity = 3
 
-            if self_center_distance > partner_center_distance:
+            if self_center_distance > partner_center_distance or partner_center_distance == 0:
                 velocity = base_velocity
             else:
                 velocity = (self_center_distance / partner_center_distance) * base_velocity
