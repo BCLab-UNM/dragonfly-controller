@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import math
+import time
 import rx
 import rx.operators as ops
 import numpy as np
 
 from geometry_msgs.msg import TwistStamped
-from dragonfly_messages.msg import LatLon, PositionVector, SemaphoreToken
+from dragonfly_messages.msg import LatLon
 from .ActionState import ActionState
+from .Zigzag import Zigzag, DEFAULT_ANGLE_DEGREES, valid_angle_degrees
 
 EARTH_CIRCUMFERENCE = 40008000
 
@@ -18,39 +20,11 @@ def latlon_plus_meters(position, offset):
     latitude = position.latitude + ((offset[1]) / (EARTH_CIRCUMFERENCE / 360))
     return createLatLon(latitude, longitude)
 
-def magnitude(vector):
-    return np.linalg.norm(vector)
-
 def difference_in_meters(one, two):
     return [
         ((one.longitude - two.longitude) * (EARTH_CIRCUMFERENCE / 360) * math.cos(math.radians(one.latitude))),
         ((one.latitude - two.latitude) * (EARTH_CIRCUMFERENCE / 360))
     ]
-
-def rotate_vector(vector, angle):
-    rotation_matrix = np.array([[np.cos(angle), -np.sin(angle)],
-                                [np.sin(angle), np.cos(angle)]])
-    return np.dot(rotation_matrix, vector)
-
-def unitary(vector):
-    vector_magnitude = np.linalg.norm(vector)
-    if vector_magnitude == 0 and vector[0] == 0:
-        return vector
-    return np.array([vector[0] / vector_magnitude, vector[1] / vector_magnitude])
-
-def calculate_turn_center(token, distance_lambda):
-    direction_vector = [token.x, token.y]
-    rotated_direction_vector = rotate_vector(direction_vector, token.a)
-
-    opposite = np.array(unitary(rotated_direction_vector)) * (distance_lambda / 2) # lambda / 2
-
-    hypotenuse = np.array(unitary(rotate_vector(rotated_direction_vector, math.pi / 2))) * ((distance_lambda / 2) / math.sin(token.a / 2))
-
-    center_offset = opposite + hypotenuse
-
-    center = latlon_plus_meters(token.position, center_offset)
-
-    return center
 
 class ReadingPosition:
 
@@ -67,27 +41,29 @@ class ReadingPosition:
         return self.latitude == other.latitude and self.longitude == other.longitude and self.value == other.value
 
 class ZigZagAction:
-    SAMPLE_RATE = 0.1
-    SKETCH_STARTING_THRESHOLD = 20 # m
+    MAX_HORIZONTAL_SPEED = 3 # m/s, same limit as Sketch
+    DEFAULT_LAMBDA = 0.1 # same fallback as Sketch
 
-    def __init__(self, id, log_publisher, logger, local_setvelocity_publisher, distance_sqrt_lambda, lambda_value, drone_stream_factory, position_vector_publisher, threshold):
+    def __init__(self, id, log_publisher, logger, local_setvelocity_publisher, distance_sqrt_lambda, lambda_value, drone_stream_factory, threshold, angle_degrees):
         self.log_publisher = log_publisher
         self.logger = logger
         self.local_setvelocity_publisher = local_setvelocity_publisher
         self.id = id
-        self.distance_sqrt_lambda = distance_sqrt_lambda
-        self.lambda_value = lambda_value
-        self.distance_lambda = self.distance_sqrt_lambda * lambda_value / math.sqrt(lambda_value)
-        self.started = False
-        self.encountered = False
-        self.starting_location = createLatLon(0, 0)
-        self.threshold = threshold
-        self.ros_subscriptions = []
         self.drone_stream_factory = drone_stream_factory
-        self.position_vector_publisher = position_vector_publisher
+
+        if not valid_angle_degrees(angle_degrees):
+            self.logger.warn(f"{self.id}: Zigzag angle {angle_degrees} is not between 0 and 90 degrees, using {DEFAULT_ANGLE_DEGREES}")
+            angle_degrees = DEFAULT_ANGLE_DEGREES
+
+        if not (lambda_value > 0):
+            self.logger.warn(f"{self.id}: Zigzag lambda_value {lambda_value} is not positive, using {self.DEFAULT_LAMBDA}")
+            lambda_value = self.DEFAULT_LAMBDA
+
+        self.zigzag_tracker = Zigzag(distance_sqrt_lambda, lambda_value, threshold, angle_degrees)
+        self.origin = None
+        self.start_time = None
 
         self.navigate_subscription = rx.empty().subscribe()
-
 
         self.started = False
 
@@ -100,6 +76,15 @@ class ZigZagAction:
         for vector in input:
             twist.twist.linear.x += vector[0] / 2
             twist.twist.linear.y += vector[1] / 2
+
+        speed = math.hypot(twist.twist.linear.x, twist.twist.linear.y)
+        if not math.isfinite(speed):
+            self.logger.warn(f"{self.id}: Non-finite zigzag velocity, holding position", throttle_duration_sec=1.0)
+            twist.twist.linear.x = 0.0
+            twist.twist.linear.y = 0.0
+        elif speed > self.MAX_HORIZONTAL_SPEED:
+            twist.twist.linear.x *= self.MAX_HORIZONTAL_SPEED / speed
+            twist.twist.linear.y *= self.MAX_HORIZONTAL_SPEED / speed
 
         self.local_setvelocity_publisher.publish(twist)
 
@@ -123,28 +108,23 @@ class ZigZagAction:
         return self.status
 
     def zigzag(self, position_reading):
-        if not self.encountered:
-            self.navigate([0, 1])
-            if position_reading.value < self.threshold:
-                self.encountered = True
-                self.starting_location = position_reading.position
-        else:
-            if magnitude(difference_in_meters(position_reading.position, self.starting_location)) > (2 * self.distance_sqrt_lambda):
-                self.armed = True
+        if self.status == ActionState.WORKING:
+            if self.origin is None:
+                self.origin = position_reading
+                self.start_time = time.monotonic()
 
-            distance_to_start = magnitude(difference_in_meters(position_reading.position, self.starting_location))
-            if self.armed and distance_to_start < self.distance_sqrt_lambda:
+            velocity = self.zigzag_tracker.update(difference_in_meters(position_reading, self.origin),
+                                                  position_reading.value,
+                                                  time.monotonic() - self.start_time)
+
+            if self.zigzag_tracker.complete():
                 self.end_zigzag()
-
-            if position_reading.value > self.threshold:
-                self.turn(position_reading, -1) # Right
             else:
-                self.turn(position_reading, 1) #Left
-
-    def turn(self, position_reading, direction):
-        pass
+                self.navigate([velocity])
 
     def end_zigzag(self):
+        self.logger.info(f"{self.id}: End zigzag after {self.zigzag_tracker.travelled:.0f} m and {len(self.zigzag_tracker.crossings)} crossings")
+        self.navigate([[0, 0]])
         self.status = ActionState.SUCCESS
 
     def setup_subject(self, drone):
@@ -179,42 +159,6 @@ class ZigZagAction:
             ops.map(lambda tuple: create_reading_position(tuple[0], tuple[1], tuple[2]))
         )
 
-    def calculate_turn(self, partner_position, self_position, position_vector):
-        center = calculate_turn_center(position_vector, self.distance_lambda)
-
-        self_center = difference_in_meters(center, self_position)
-        self_center_distance = magnitude(self_center)
-        partner_center_distance = magnitude(difference_in_meters(center, partner_position))
-
-        base_velocity = 3
-
-        if self_center_distance > partner_center_distance:
-            velocity = base_velocity
-        else:
-            velocity = (self_center_distance / partner_center_distance) * base_velocity
-
-        vector_to_center = unitary(self_center)
-
-        starting_position = difference_in_meters(center, position_vector.position)
-        angle = math.atan2(self_center[1], self_center[0]) - math.atan2(starting_position[1], starting_position[0])
-
-        rotated_vector = rotate_vector([position_vector.x, position_vector.y], angle)
-
-        forward_force = np.array(rotated_vector) * velocity
-        centripetal_force = np.array(vector_to_center) * 5.5 * velocity / self_center_distance
-
-        return forward_force + centripetal_force
-
-    def calculate_error_correction(self, partner_position, self_position, position_vector):
-        # Maintain distance-to-center
-        center = calculate_turn_center(position_vector, self.distance_lambda) # position_vector.position ?
-        expected_distance_to_center = magnitude(difference_in_meters(position_vector.position, center))
-
-        average_to_center = difference_in_meters(average(self_position, partner_position), center)
-
-        center_correction = unitary(average_to_center) * np.array(expected_distance_to_center - magnitude(average_to_center))
-
-        return center_correction
-
     def stop(self):
         self.navigate_subscription.dispose()
+        self.navigate([[0, 0]])

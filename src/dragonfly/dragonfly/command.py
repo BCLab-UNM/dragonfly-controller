@@ -451,7 +451,7 @@ class DragonflyCommand:
                 self.actionqueue.push(LogAction(self.logPublisher, "Zigzag")) \
                     .push(ZigZagAction(self.id, self.logPublisher, self.logger, self.local_setvelocity_publisher,
                                        step.zigzag_step.offset, step.zigzag_step.lambda_value, self.drone_stream_factory,
-                                       self.position_vector_publisher, step.zigzag_step.threshold))
+                                       step.zigzag_step.threshold, step.zigzag_step.angle_degrees))
 
             elif step.msg_type == MissionStep.TYPE_VERTICAL_TRANSECT:
                 self.logger.info("Vertical Transect")
