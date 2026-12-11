@@ -63,9 +63,10 @@ class VirtualCO2Publisher:
         lat = position.latitude
         lon = position.longitude
 
-        # Numerical differentiation
-        dlat = (self.calculate_co2_xy(lat + delta, lon) - self.calculate_co2_xy(lat - delta, lon)) / (2 * delta)
-        dlon = (self.calculate_co2_xy(lat, lon + delta) - self.calculate_co2_xy(lat, lon - delta)) / (2 * delta)
+        # Numerical differentiation, converted from per degree to per metre
+        meters_per_degree = 40008000 / 360
+        dlat = (self.calculate_co2_xy(lat + delta, lon) - self.calculate_co2_xy(lat - delta, lon)) / (2 * delta * meters_per_degree)
+        dlon = (self.calculate_co2_xy(lat, lon + delta) - self.calculate_co2_xy(lat, lon - delta)) / (2 * delta * meters_per_degree * math.cos(math.radians(lat)))
 
         return unitary([dlon, dlat])
 
