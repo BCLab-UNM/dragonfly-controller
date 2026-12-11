@@ -85,9 +85,10 @@ def calculate_turn_center(token):
 class SketchAction:
     SAMPLE_RATE = 0.1
     SKETCH_STARTING_THRESHOLD = 20 # m
+    LEADER_TARGET_TIMEOUT = 10 # s
 
     def __init__(self, id, log_publisher, logger, local_setvelocity_publisher, announce_stream, offset, partner, leader,
-                 drone_stream_factory, semaphore_observable, semaphore_publisher, dragonfly_sketch_subject, position_vector_publisher, threshold):
+                 drone_stream_factory, semaphore_observable, semaphore_publisher, threshold):
         self.log_publisher = log_publisher
         self.logger = logger
         self.local_setvelocity_publisher = local_setvelocity_publisher
@@ -99,14 +100,16 @@ class SketchAction:
         self.ros_subscriptions = []
         self.announce_stream = announce_stream
         self.drone_stream_factory = drone_stream_factory
-        self.dragonfly_sketch_subject = dragonfly_sketch_subject
-        self.position_vector_publisher = position_vector_publisher
+        self.dragonfly_sketch_subject = Subject()
+        self.position_vector_publisher = None
         self.semaphore_observable = semaphore_observable
         self.semaphore_publisher = semaphore_publisher
 
         self.navigate_subscription = rx.empty().subscribe()
         self.leader_broadcast_subscription = rx.empty().subscribe()
         self.receive_semaphore_subscription = rx.empty().subscribe()
+        self.sketch_control_subscription = rx.empty().subscribe()
+        self.leader_target_timeout_subscription = rx.empty().subscribe()
 
         self.target_position_vector = None
         self.encountered = False
@@ -152,11 +155,18 @@ class SketchAction:
             ).subscribe(lambda vectors: self.navigate(vectors))
 
             if self.leader:
+                self.position_vector_publisher = self.get_leader_drone().get_sketch_control_publisher()
                 self.leader_broadcast_subscription = rx.combine_latest(
                     self.setup_subject(self.partner),
                     self.setup_subject(self.id)
                 ).subscribe(lambda position_reading_vector: self.broadcast_target(position_reading_vector[0], position_reading_vector[1]))
             else:
+                sketch_control_topic = f"{self.partner}/sketch"
+                self.logger.info(f"{self.id}: Following leader targets on {sketch_control_topic}")
+                self.sketch_control_subscription = self.get_leader_drone().get_sketch_control().subscribe(self.dragonfly_sketch_subject)
+                self.leader_target_timeout_subscription = rx.timer(self.LEADER_TARGET_TIMEOUT).pipe(
+                    ops.take_until(self.dragonfly_sketch_subject)
+                ).subscribe(on_next = lambda _: self.logger.warn(f"{self.id}: No leader target on {sketch_control_topic} after {self.LEADER_TARGET_TIMEOUT}s, check the partner name and that one drone is the leader"))
                 self.receive_semaphore_subscription = self.semaphore_observable.subscribe(on_next = lambda token: self.listen_for_stop(token))
 
         return self.status
@@ -164,6 +174,9 @@ class SketchAction:
     @staticmethod
     def build_sketch_end_id(id):
         return f"sketch.{id}"
+
+    def get_leader_drone(self):
+        return self.drone_stream_factory.get_drone(self.id if self.leader else self.partner)
 
     def listen_for_stop(self, token):
         self.logger.info(f"{self.id}: Received token")
@@ -517,3 +530,5 @@ class SketchAction:
         self.navigate_subscription.dispose()
         self.leader_broadcast_subscription.dispose()
         self.receive_semaphore_subscription.dispose()
+        self.sketch_control_subscription.dispose()
+        self.leader_target_timeout_subscription.dispose()
