@@ -194,7 +194,7 @@ class Sketch:
         if update_result is not None:
             [self.latest_crossing_point, self.latest_point_before_crossing, self.latest_gradient] = update_result
 
-        if not self.encountered and (self.inside(self.drone1) or self.inside(self.drone1)):
+        if not self.encountered and (self.inside(self.drone1) or self.inside(self.drone2)):
             self.encountered = True
             self.starting_location = average(self.drone1.position, self.drone2.position)
 
