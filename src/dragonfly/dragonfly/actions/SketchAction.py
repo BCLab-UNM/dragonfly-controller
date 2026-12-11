@@ -750,7 +750,14 @@ class SketchAction:
 
             center_correction = unitary(average_to_center) * np.array(expected_distance_to_center - magnitude(average_to_center))
 
-            return center_correction
+            magnitude_calc = magnitude(center_correction)
+
+            max_magnitude = 1
+
+            if magnitude_calc > max_magnitude:
+                return center_correction / (magnitude_calc / max_magnitude)
+            else:
+                return center_correction
         elif position_vector.movement == PositionVector.SYNCHRONIZE:
             vector_to_target =  difference_in_meters(position_vector.position, average(self_position, partner_position))
 
