@@ -101,6 +101,7 @@ class SketchAction:
         self.announce_stream = announce_stream
         self.drone_stream_factory = drone_stream_factory
         self.dragonfly_sketch_subject = Subject()
+        self.position_vector_publisher = None
         self.semaphore_observable = semaphore_observable
         self.semaphore_publisher = semaphore_publisher
 
@@ -154,11 +155,11 @@ class SketchAction:
             ).subscribe(lambda vectors: self.navigate(vectors))
 
             if self.leader:
+                self.position_vector_publisher = self.get_leader_drone().get_sketch_control_publisher()
                 self.leader_broadcast_subscription = rx.combine_latest(
-                    rx.just(self.get_leader_drone().get_sketch_control_publisher()),
                     self.setup_subject(self.partner),
                     self.setup_subject(self.id)
-                ).subscribe(lambda position_reading_vector: self.broadcast_target(position_reading_vector[0], position_reading_vector[1], position_reading_vector[2]))
+                ).subscribe(lambda position_reading_vector: self.broadcast_target(position_reading_vector[0], position_reading_vector[1]))
             else:
                 sketch_control_topic = f"{self.partner}/sketch"
                 self.logger.info(f"{self.id}: Following leader targets on {sketch_control_topic}")
@@ -297,7 +298,7 @@ class SketchAction:
 
             return center_correction
 
-    def broadcast_target(self, position_vector_publisher, partner_position, self_position):
+    def broadcast_target(self, partner_position, self_position):
 
         average_position = average(self_position, partner_position)
 
@@ -342,8 +343,8 @@ class SketchAction:
 
         if self.encountered and self.passed(average_position):
             self.target_position_vector = self.boundary_sketch(partner_position, self_position)
-        # self.logger.info(f"PV: {self.target_position_vector} to {position_vector_publisher}")
-        position_vector_publisher.publish(self.target_position_vector)
+        # self.logger.info(f"PV: {self.target_position_vector}")
+        self.position_vector_publisher.publish(self.target_position_vector)
         self.dragonfly_sketch_subject.on_next(self.target_position_vector)
 
     def calculate_gradient(self):
